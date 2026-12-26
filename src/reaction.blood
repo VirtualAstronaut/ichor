@@ -1,0 +1,228 @@
+namespace ichor
+
+// Gray-Scott Reaction-Diffusion PDE morphogenesis (160x100 -> embossed 320x200)
+const C_U: u64 = 0
+const C_V: u64 = 16000
+const C_U2: u64 = 32000
+const C_V2: u64 = 48000
+
+priv fn chem_params(preset: u32, param: f32) -> (f32, f32) {
+    // param in [0..1] bends feed rate for interactive morphogenesis tuning
+    // Classic Karl Sims Gray-Scott parameters (Du = 1.0, Dv = 0.5)
+    let shift = (param - 0.5) * 0.016
+    if preset == 1 {
+        // Coral labyrinth
+        (std.f32.clamp(0.0545 + shift, 0.018, 0.080), 0.062)
+    } else if preset == 2 {
+        // Worms / electric solitons
+        (std.f32.clamp(0.072 + shift, 0.020, 0.090), 0.062)
+    } else if preset == 3 {
+        // Pulsing spots / waves (U-Skate / alpha-style)
+        (std.f32.clamp(0.026 + shift, 0.012, 0.065), 0.051)
+    } else {
+        // Mitosis (dividing cells)
+        (std.f32.clamp(0.0367 + shift, 0.018, 0.075), 0.0605)
+    }
+}
+
+priv fn chem_seed_disc(mut fbuf: [f32], cx: f32, cy: f32, r: f32, erase: bool) {
+    let r2 = r * r
+    let x0 = clamp_u64((cx - r).to_i64(), 0, (FW - 1).to_i64())
+    let x1 = clamp_u64((cx + r).to_i64(), 0, (FW - 1).to_i64())
+    let y0 = clamp_u64((cy - r).to_i64(), 0, (FH - 1).to_i64())
+    let y1 = clamp_u64((cy + r).to_i64(), 0, (FH - 1).to_i64())
+    for y in y0..=y1 {
+        let dy = y.to_f32() - cy
+        for x in x0..=x1 {
+            let dx = x.to_f32() - cx
+            let d2 = dx * dx + dy * dy
+            if d2 <= r2 {
+                let i = fidx(x, y)
+                if erase {
+                    fbuf[C_U + i] = 1.0
+                    fbuf[C_V + i] = 0.0
+                } else {
+                    fbuf[C_U + i] = 0.0
+                    fbuf[C_V + i] = 1.0
+                }
+            }
+        }
+    }
+}
+
+pub fn chem_reset(mut fbuf: [f32], preset: u32, seed: u32) -> u32 {
+    let s = seed
+    for i in 0..FCELLS {
+        fbuf[C_U + i] = 1.0
+        fbuf[C_V + i] = 0.0
+        fbuf[C_U2 + i] = 1.0
+        fbuf[C_V2 + i] = 0.0
+    }
+    if preset == 3 {
+        // Ripples: crisp ring + center
+        chem_seed_disc(mut fbuf, 80.0, 50.0, 6.0, false)
+        chem_seed_disc(mut fbuf, 54.0, 50.0, 4.0, false)
+        chem_seed_disc(mut fbuf, 106.0, 50.0, 4.0, false)
+    } else if preset == 2 {
+        // Worms: scattered elongated nuclei
+        for _ in 0..14 {
+            let (s1, rx) = rng_unit(s)
+            let (s2, ry) = rng_unit(s1)
+            s = s2
+            chem_seed_disc(mut fbuf, 20.0 + rx * 120.0, 16.0 + ry * 68.0, 4.0, false)
+        }
+    } else if preset == 1 {
+        // Coral: central cluster
+        chem_seed_disc(mut fbuf, 80.0, 50.0, 8.0, false)
+        chem_seed_disc(mut fbuf, 68.0, 44.0, 5.0, false)
+        chem_seed_disc(mut fbuf, 92.0, 56.0, 5.0, false)
+        chem_seed_disc(mut fbuf, 80.0, 34.0, 4.0, false)
+        chem_seed_disc(mut fbuf, 80.0, 66.0, 4.0, false)
+    } else {
+        // Mitosis: symmetric pair + organic satellites
+        chem_seed_disc(mut fbuf, 64.0, 50.0, 5.5, false)
+        chem_seed_disc(mut fbuf, 96.0, 50.0, 5.5, false)
+        chem_seed_disc(mut fbuf, 80.0, 35.0, 4.5, false)
+        chem_seed_disc(mut fbuf, 80.0, 65.0, 4.5, false)
+    }
+    s
+}
+
+pub fn chem_brush(
+    mut fbuf: [f32],
+    x: f32,
+    y: f32,
+    radius: f32,
+    tool: u32,
+) {
+    let gx = x * 0.5
+    let gy = y * 0.5
+    let r = std.f32.clamp(radius * 0.5, 2.0, 20.0)
+    chem_seed_disc(mut fbuf, gx, gy, r, tool == 1)
+}
+
+pub fn chem_step(
+    mut fbuf: [f32],
+    mut pixels: [u32],
+    mut stats: [f32],
+    preset: u32,
+    palette: u32,
+    param: f32,
+) {
+    let (feed, kill) = chem_params(preset, param)
+    let du: f32 = 1.0
+    let dv: f32 = 0.5
+    let dt: f32 = 1.0
+    let w_i = FW.to_i64()
+    let h_i = FH.to_i64()
+
+    // 8 reaction-diffusion substeps per rendered frame
+    for step in 0..8 {
+        let src_u = if (step & 1) == 0 { C_U } else { C_U2 }
+        let src_v = if (step & 1) == 0 { C_V } else { C_V2 }
+        let dst_u = if (step & 1) == 0 { C_U2 } else { C_U }
+        let dst_v = if (step & 1) == 0 { C_V2 } else { C_V }
+
+        for y in 0..FH {
+            let ym = if y == 0 { h_i - 1 } else { y.to_i64() - 1 }.to_u64()
+            let yp = if y + 1 == FH { 0 } else { y + 1 }
+            let row = y * FW
+            let row_m = ym * FW
+            let row_p = yp * FW
+            for x in 0..FW {
+                let xm = if x == 0 { w_i - 1 } else { x.to_i64() - 1 }.to_u64()
+                let xp = if x + 1 == FW { 0 } else { x + 1 }
+                let idx = row + x
+                let u = fbuf[src_u + idx]
+                let v = fbuf[src_v + idx]
+
+                // 9-point isotropic Laplacian
+                let lap_u =
+                    (fbuf[src_u + row + xm] + fbuf[src_u + row + xp] +
+                     fbuf[src_u + row_m + x] + fbuf[src_u + row_p + x]) * 0.20 +
+                    (fbuf[src_u + row_m + xm] + fbuf[src_u + row_m + xp] +
+                     fbuf[src_u + row_p + xm] + fbuf[src_u + row_p + xp]) * 0.05 - u
+
+                let lap_v =
+                    (fbuf[src_v + row + xm] + fbuf[src_v + row + xp] +
+                     fbuf[src_v + row_m + x] + fbuf[src_v + row_p + x]) * 0.20 +
+                    (fbuf[src_v + row_m + xm] + fbuf[src_v + row_m + xp] +
+                     fbuf[src_v + row_p + xm] + fbuf[src_v + row_p + xp]) * 0.05 - v
+
+                let uvv = u * v * v
+                let nu = u + (du * lap_u - uvv + feed * (1.0 - u)) * dt
+                let nv = v + (dv * lap_v + uvv - (feed + kill) * v) * dt
+                fbuf[dst_u + idx] = std.f32.clamp(nu, 0.0, 1.0)
+                fbuf[dst_v + idx] = std.f32.clamp(nv, 0.0, 1.0)
+            }
+        }
+    }
+
+    // Render bilinearly with embossed surface-normal specular shading
+    let v_sum: f32 = 0.0
+    let grad_sum: f32 = 0.0
+    let v_max: f32 = 0.0
+    let active: f32 = 0.0
+
+    for py in 0..H {
+        let fy = py.to_f32() * 0.5
+        let y0 = fy.to_u64()
+        let y1 = if y0 + 1 < FH { y0 + 1 } else { 0 }
+        let ty = fy - y0.to_f32()
+        let r0 = y0 * FW
+        let r1 = y1 * FW
+
+        for px in 0..W {
+            let fx = px.to_f32() * 0.5
+            let x0 = fx.to_u64()
+            let x1 = if x0 + 1 < FW { x0 + 1 } else { 0 }
+            let tx = fx - x0.to_f32()
+
+            let v00 = fbuf[C_V + r0 + x0]
+            let v10 = fbuf[C_V + r0 + x1]
+            let v01 = fbuf[C_V + r1 + x0]
+            let v11 = fbuf[C_V + r1 + x1]
+
+            let top = v00 + (v10 - v00) * tx
+            let bot = v01 + (v11 - v01) * tx
+            let v = top + (bot - top) * ty
+
+            let xm = if x0 == 0 { FW - 1 } else { x0 - 1 }
+            let ym = if y0 == 0 { FH - 1 } else { y0 - 1 }
+            let gx = fbuf[C_V + r0 + x1] - fbuf[C_V + r0 + xm]
+            let gy = fbuf[C_V + r1 + x0] - fbuf[C_V + ym * FW + x0]
+            let gm = std.f32.sqrt(gx * gx + gy * gy)
+
+            // Directional light from upper-left
+            let shade = std.f32.clamp((-gx * 3.8 - gy * 3.8) + 0.55, 0.25, 1.55)
+            let spec = std.f32.clamp((-gx * 5.0 - gy * 5.0), 0.0, 1.0)
+            let spec2 = spec * spec * spec * 115.0
+
+            let tone = std.f32.clamp(v * 2.15 + gm * 1.4, 0.0, 1.0)
+            let (cr, cg, cb) = palette_rgb(palette, tone)
+            let rr = cr * shade + spec2
+            let gg = cg * shade + spec2 * 0.96
+            let bb = cb * shade + spec2 * 0.92
+            pixels[pidx(px, py)] = pack_rgba(rr, gg, bb)
+
+            v_sum += v
+            grad_sum += gm
+            if v > v_max {
+                v_max = v
+            }
+            if v > 0.12 {
+                active += 1.0
+            }
+        }
+    }
+
+    let inv = 1.0 / PIXEL_COUNT.to_f32()
+    stats[0] = std.f32.clamp(v_sum * inv * 3.0, 0.0, 1.0)
+    stats[1] = std.f32.clamp(v_max * 1.6, 0.0, 1.0)
+    stats[2] = std.f32.clamp(grad_sum * inv * 10.0, 0.0, 1.0)
+    stats[3] = std.f32.clamp(active * inv, 0.0, 1.0)
+    stats[4] = feed * 10.0
+    stats[5] = 1.0
+    stats[6] = 8.0
+    stats[7] = kill * 10.0
+}

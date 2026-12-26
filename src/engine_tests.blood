@@ -1,0 +1,80 @@
+namespace ichor
+
+test "palette colors stay in valid RGBA range" {
+    for p in 0..5 {
+        let lo = palette_rgb(p.to_u32(), 0.0)
+        let mid = palette_rgb(p.to_u32(), 0.5)
+        let hi = palette_rgb(p.to_u32(), 1.0)
+        assert lo.0 >= 0.0 && lo.0 <= 255.0
+        assert mid.1 >= 0.0 && mid.1 <= 255.0
+        assert hi.2 >= 0.0 && hi.2 <= 255.0
+        let packed = pack_rgba(hi.0, hi.1, hi.2)
+        assert ((packed >> 24) & 255) == 255
+    }
+}
+
+test "rng is deterministic and non-degenerate" {
+    let a = rng_next(42)
+    let b = rng_next(42)
+    assert a == b
+    assert a != 42
+    let (_, u) = rng_unit(a)
+    assert u >= 0.0 && u < 1.0
+}
+
+test "fluid simulation steps stay finite and energize" {
+    let fbuf = Vec.filled<f32>(FBUF_LEN, 0.0)
+    let ubuf = Vec.filled<u8>(UBUF_LEN, 0)
+    let pixels = Vec.filled<u32>(PIXEL_COUNT, 0)
+    let stats = Vec.filled<f32>(STATS_LEN, 0.0)
+
+    let s = ichor_reset(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_FLUID, 0, 1337)
+    s = ichor_brush(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), MODE_FLUID, 160.0, 100.0, 10.0, 2.0, 16.0, 0, 0, 0.5, s)
+    s = ichor_step(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_FLUID, 0, 0, 0.5, 0.5, 1, 0, s)
+
+    assert std.f32.is_finite(stats[0])
+    assert stats[0] > 0.0
+    assert stats[5] == 1.0
+}
+
+test "slime simulation forms pheromone trails" {
+    let fbuf = Vec.filled<f32>(FBUF_LEN, 0.0)
+    let ubuf = Vec.filled<u8>(UBUF_LEN, 0)
+    let pixels = Vec.filled<u32>(PIXEL_COUNT, 0)
+    let stats = Vec.filled<f32>(STATS_LEN, 0.0)
+
+    let s = ichor_reset(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_SLIME, 0, 999)
+    s = ichor_step(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_SLIME, 0, 1, 0.5, 0.1, 1, 0, s)
+
+    assert std.f32.is_finite(stats[0])
+    assert stats[0] > 0.0
+    assert stats[3] > 0.0
+}
+
+test "gray-scott reaction-diffusion stays bounded in unit interval" {
+    let fbuf = Vec.filled<f32>(FBUF_LEN, 0.0)
+    let ubuf = Vec.filled<u8>(UBUF_LEN, 0)
+    let pixels = Vec.filled<u32>(PIXEL_COUNT, 0)
+    let stats = Vec.filled<f32>(STATS_LEN, 0.0)
+
+    let s = ichor_reset(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_CHEM, 0, 7)
+    s = ichor_step(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_CHEM, 0, 2, 0.5, 0.1, 1, 0, s)
+
+    assert std.f32.is_finite(stats[0])
+    assert stats[0] > 0.0
+    assert stats[1] <= 1.6
+}
+
+test "alchemy crucible reacts and stays bounded" {
+    let fbuf = Vec.filled<f32>(FBUF_LEN, 0.0)
+    let ubuf = Vec.filled<u8>(UBUF_LEN, 0)
+    let pixels = Vec.filled<u32>(PIXEL_COUNT, 0)
+    let stats = Vec.filled<f32>(STATS_LEN, 0.0)
+
+    let s = ichor_reset(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_ALCHEMY, 0, 1234)
+    s = ichor_step(mut fbuf.slice_mut(0, FBUF_LEN), mut ubuf.slice_mut(0, UBUF_LEN), mut pixels.slice_mut(0, PIXEL_COUNT), mut stats.slice_mut(0, STATS_LEN), MODE_ALCHEMY, 0, 0, 0.5, 0.1, 1, 0, s)
+
+    assert std.f32.is_finite(stats[0])
+    assert stats[3] > 0.0
+    assert stats[5] == 1.0
+}

@@ -1,0 +1,618 @@
+namespace ichor
+
+// Real-time 2D Navier-Stokes Stable Fluids + Vorticity Confinement
+// + Solid Obstacles (Kármán vortex streets!) + 14,000 luminous tracer particles
+
+const FL_U: u64 = 0
+const FL_V: u64 = 16000
+const FL_U0: u64 = 32000
+const FL_V0: u64 = 48000
+const FL_P: u64 = 64000
+const FL_DIV: u64 = 80000
+const FL_CURL: u64 = 96000
+const FL_DR: u64 = 112000
+const FL_DG: u64 = 128000
+const FL_DB: u64 = 144000
+const FL_DR0: u64 = 160000
+const FL_DG0: u64 = 176000
+const FL_DB0: u64 = 192000
+const FL_PX: u64 = 208000
+const FL_PY: u64 = 222000
+const FL_PA: u64 = 236000
+const FL_PARTS: u64 = 14000
+
+priv fn fluid_splat_dye(
+    mut fbuf: [f32],
+    ubuf: [u8],
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    dr: f32,
+    dg: f32,
+    db: f32,
+    dvx: f32,
+    dvy: f32,
+) {
+    let r2 = radius * radius
+    let x0 = clamp_u64((cx - radius).to_i64(), 1, (FW - 2).to_i64())
+    let x1 = clamp_u64((cx + radius).to_i64(), 1, (FW - 2).to_i64())
+    let y0 = clamp_u64((cy - radius).to_i64(), 1, (FH - 2).to_i64())
+    let y1 = clamp_u64((cy + radius).to_i64(), 1, (FH - 2).to_i64())
+
+    for y in y0..=y1 {
+        let dy = y.to_f32() - cy
+        for x in x0..=x1 {
+            let idx = fidx(x, y)
+            if ubuf[idx] == 0 {
+                let dx = x.to_f32() - cx
+                let d2 = dx * dx + dy * dy
+                if d2 <= r2 {
+                    let w = 1.0 - d2 / (r2 + 0.001)
+                    let w2 = w * w
+                    fbuf[FL_U + idx] = std.f32.clamp(fbuf[FL_U + idx] + dvx * w2, -18.0, 18.0)
+                    fbuf[FL_V + idx] = std.f32.clamp(fbuf[FL_V + idx] + dvy * w2, -18.0, 18.0)
+                    fbuf[FL_DR + idx] = std.f32.clamp(fbuf[FL_DR + idx] + dr * w2, 0.0, 3.0)
+                    fbuf[FL_DG + idx] = std.f32.clamp(fbuf[FL_DG + idx] + dg * w2, 0.0, 3.0)
+                    fbuf[FL_DB + idx] = std.f32.clamp(fbuf[FL_DB + idx] + db * w2, 0.0, 3.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn fluid_splat_obs(mut ubuf: [u8], mut fbuf: [f32], cx: f32, cy: f32, radius: f32, val: u8) {
+    let r2 = radius * radius
+    let x0 = clamp_u64((cx - radius).to_i64(), 1, (FW - 2).to_i64())
+    let x1 = clamp_u64((cx + radius).to_i64(), 1, (FW - 2).to_i64())
+    let y0 = clamp_u64((cy - radius).to_i64(), 1, (FH - 2).to_i64())
+    let y1 = clamp_u64((cy + radius).to_i64(), 1, (FH - 2).to_i64())
+    for y in y0..=y1 {
+        let dy = y.to_f32() - cy
+        for x in x0..=x1 {
+            let dx = x.to_f32() - cx
+            if dx * dx + dy * dy <= r2 {
+                let idx = fidx(x, y)
+                ubuf[idx] = val
+                if val != 0 {
+                    fbuf[FL_U + idx] = 0.0
+                    fbuf[FL_V + idx] = 0.0
+                    fbuf[FL_DR + idx] = 0.0
+                    fbuf[FL_DG + idx] = 0.0
+                    fbuf[FL_DB + idx] = 0.0
+                }
+            }
+        }
+    }
+}
+
+priv fn fluid_sample_bilerp(fbuf: [f32], base: u64, x: f32, y: f32) -> f32 {
+    let cx = std.f32.clamp(x, 0.5, (FW - 2).to_f32() + 0.49)
+    let cy = std.f32.clamp(y, 0.5, (FH - 2).to_f32() + 0.49)
+    let x0 = cx.to_u64()
+    let y0 = cy.to_u64()
+    let x1 = if x0 + 1 < FW { x0 + 1 } else { x0 }
+    let y1 = if y0 + 1 < FH { y0 + 1 } else { y0 }
+    let tx = cx - x0.to_f32()
+    let ty = cy - y0.to_f32()
+    let r0 = base + y0 * FW
+    let r1 = base + y1 * FW
+    let a = fbuf[r0 + x0] + (fbuf[r0 + x1] - fbuf[r0 + x0]) * tx
+    let b = fbuf[r1 + x0] + (fbuf[r1 + x1] - fbuf[r1 + x0]) * tx
+    a + (b - a) * ty
+}
+
+pub fn fluid_reset(mut fbuf: [f32], mut ubuf: [u8], preset: u32, seed: u32) -> u32 {
+    for i in 0..FL_PARTS {
+        fbuf[FL_PX + i] = 0.0
+        fbuf[FL_PY + i] = 0.0
+        fbuf[FL_PA + i] = 0.0
+    }
+    for i in 0..FCELLS {
+        fbuf[FL_U + i] = 0.0
+        fbuf[FL_V + i] = 0.0
+        fbuf[FL_U0 + i] = 0.0
+        fbuf[FL_V0 + i] = 0.0
+        fbuf[FL_P + i] = 0.0
+        fbuf[FL_DIV + i] = 0.0
+        fbuf[FL_CURL + i] = 0.0
+        fbuf[FL_DR + i] = 0.0
+        fbuf[FL_DG + i] = 0.0
+        fbuf[FL_DB + i] = 0.0
+        fbuf[FL_DR0 + i] = 0.0
+        fbuf[FL_DG0 + i] = 0.0
+        fbuf[FL_DB0 + i] = 0.0
+        ubuf[i] = 0
+    }
+
+    if preset == 0 {
+        // Wind Tunnel: sleek cylinder obstacle for full-screen Kármán vortex street!
+        fluid_splat_obs(mut ubuf, mut fbuf, 42.0, 50.0, 6.6, 1)
+    } else if preset == 1 {
+        // Twin Jets: small central diamond divider
+        fluid_splat_obs(mut ubuf, mut fbuf, 80.0, 50.0, 4.5, 1)
+    }
+
+    let s = seed
+    for i in 0..FL_PARTS {
+        let (s1, rx) = rng_unit(s)
+        let (s2, ry) = rng_unit(s1)
+        let (s3, ra) = rng_unit(s2)
+        s = s3
+        fbuf[FL_PX + i] = 2.0 + rx * (FW - 4).to_f32()
+        fbuf[FL_PY + i] = 2.0 + ry * (FH - 4).to_f32()
+        fbuf[FL_PA + i] = ra
+    }
+    s
+}
+
+pub fn fluid_brush(
+    mut fbuf: [f32],
+    mut ubuf: [u8],
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    tool: u32,
+    palette: u32,
+    time_s: f32,
+) {
+    let gx = x * 0.5
+    let gy = y * 0.5
+    let r = std.f32.clamp(radius * 0.5, 2.5, 22.0)
+
+    if tool == 2 {
+        // Solid wall obstacle
+        fluid_splat_obs(mut ubuf, mut fbuf, gx, gy, r * 0.85, 1)
+        return
+    }
+    if tool == 3 {
+        // Erase wall obstacle
+        fluid_splat_obs(mut ubuf, mut fbuf, gx, gy, r * 1.15, 0)
+        return
+    }
+
+    let phase = std.f32.fract(time_s * 0.28 + 0.15)
+    let (pr, pg, pb) = palette_rgb(palette, 0.45 + 0.50 * std.f32.sin(phase * std.f32.TAU) * 0.5 + 0.25)
+    let nr = pr * 0.00392157
+    let ng = pg * 0.00392157
+    let nb = pb * 0.00392157
+
+    if tool == 1 {
+        // Vortex swirl brush
+        let r2 = r * r
+        let x0 = clamp_u64((gx - r).to_i64(), 1, (FW - 2).to_i64())
+        let x1 = clamp_u64((gx + r).to_i64(), 1, (FW - 2).to_i64())
+        let y0 = clamp_u64((gy - r).to_i64(), 1, (FH - 2).to_i64())
+        let y1 = clamp_u64((gy + r).to_i64(), 1, (FH - 2).to_i64())
+        for py in y0..=y1 {
+            let oy = py.to_f32() - gy
+            for px in x0..=x1 {
+                let idx = fidx(px, py)
+                if ubuf[idx] == 0 {
+                    let ox = px.to_f32() - gx
+                    let d2 = ox * ox + oy * oy
+                    if d2 <= r2 && d2 > 0.25 {
+                        let dist = std.f32.sqrt(d2)
+                        let w = 1.0 - dist / r
+                        let swirl = w * 3.8
+                        fbuf[FL_U + idx] = std.f32.clamp(fbuf[FL_U + idx] - (oy / dist) * swirl, -18.0, 18.0)
+                        fbuf[FL_V + idx] = std.f32.clamp(fbuf[FL_V + idx] + (ox / dist) * swirl, -18.0, 18.0)
+                        fbuf[FL_DR + idx] = std.f32.clamp(fbuf[FL_DR + idx] + nr * w * 0.75, 0.0, 3.0)
+                        fbuf[FL_DG + idx] = std.f32.clamp(fbuf[FL_DG + idx] + ng * w * 0.75, 0.0, 3.0)
+                        fbuf[FL_DB + idx] = std.f32.clamp(fbuf[FL_DB + idx] + nb * w * 0.75, 0.0, 3.0)
+                    }
+                }
+            }
+        }
+    } else {
+        // Jet + glowing dye brush
+        let fx = std.f32.clamp(dx * 0.85, -14.0, 14.0)
+        let fy = std.f32.clamp(dy * 0.85, -14.0, 14.0)
+        let boost = std.f32.clamp(std.f32.hypot(fx, fy) * 0.14 + 0.55, 0.55, 1.5)
+        fluid_splat_dye(
+            mut fbuf, ubuf, gx, gy, r,
+            nr * boost, ng * boost, nb * boost,
+            fx, fy,
+        )
+    }
+}
+
+priv fn fluid_emit_preset(mut fbuf: [f32], ubuf: [u8], preset: u32, palette: u32, time_s: f32) {
+    let wave = std.f32.sin(time_s * 1.4)
+    let wave2 = std.f32.cos(time_s * 0.9)
+    if preset == 0 {
+        // Wind Tunnel continuous laminar inflow shedding crisp Kármán vortices across full width
+        let (r1, g1, b1) = palette_rgb(palette, 0.84)
+        let (r2, g2, b2) = palette_rgb(palette, 0.46)
+        let (r3, g3, b3) = palette_rgb(palette, 0.64)
+        fluid_splat_dye(
+            mut fbuf, ubuf, 5.0, 42.0 + wave * 2.5, 6.2,
+            r1 * 0.0028, g1 * 0.0028, b1 * 0.0028,
+            8.2, wave * 0.45,
+        )
+        fluid_splat_dye(
+            mut fbuf, ubuf, 5.0, 50.0, 4.8,
+            r3 * 0.0022, g3 * 0.0022, b3 * 0.0022,
+            8.8, wave2 * 0.35,
+        )
+        fluid_splat_dye(
+            mut fbuf, ubuf, 5.0, 58.0 - wave * 2.5, 6.2,
+            r2 * 0.0028, g2 * 0.0028, b2 * 0.0028,
+            8.2, -wave * 0.45,
+        )
+        // Steady laminar background wind pushing vortices cleanly to the right edge
+        for y in 4..(FH - 4) {
+            let idx = fidx(2, y)
+            if ubuf[idx] == 0 {
+                fbuf[FL_U + idx] = std.f32.max(fbuf[FL_U + idx], 3.8)
+            }
+            let idx2 = fidx(3, y)
+            if ubuf[idx2] == 0 {
+                fbuf[FL_U + idx2] = std.f32.max(fbuf[FL_U + idx2], 3.6)
+            }
+        }
+    } else if preset == 1 {
+        // Twin colliding jets with drifting hue bands
+        let (r1, g1, b1) = palette_rgb(palette, 0.85)
+        let (r2, g2, b2) = palette_rgb(palette, 0.38)
+        fluid_splat_dye(
+            mut fbuf, ubuf, 16.0, 50.0 + wave2 * 9.0, 6.5,
+            r1 * 0.0032, g1 * 0.0032, b1 * 0.0032,
+            6.5, -wave * 1.1,
+        )
+        fluid_splat_dye(
+            mut fbuf, ubuf, 144.0, 50.0 - wave2 * 9.0, 6.5,
+            r2 * 0.0032, g2 * 0.0032, b2 * 0.0032,
+            -6.5, wave * 1.1,
+        )
+    } else if preset == 2 {
+        // Orbit: 4 rotating tangential emitters
+        let cx = FW.to_f32() * 0.5
+        let cy = FH.to_f32() * 0.5
+        let base_a = time_s * 0.85
+        for k in 0..4 {
+            let ang = base_a + k.to_f32() * std.f32.HALF_PI
+            let ex = cx + std.f32.cos(ang) * 32.0
+            let ey = cy + std.f32.sin(ang) * 24.0
+            let vx = -std.f32.sin(ang) * 4.4
+            let vy = std.f32.cos(ang) * 4.4
+            let t = if (k & 1) == 0 { 0.82 } else { 0.42 }
+            let (cr, cg, cb) = palette_rgb(palette, t)
+            fluid_splat_dye(
+                mut fbuf, ubuf, ex, ey, 5.2,
+                cr * 0.0024, cg * 0.0024, cb * 0.0024,
+                vx, vy,
+            )
+        }
+    }
+}
+
+priv fn fluid_enforce_bounds(mut fbuf: [f32], ubuf: [u8]) {
+    for x in 0..FW {
+        fbuf[FL_U + x] = 0.0
+        fbuf[FL_V + x] = 0.0
+        let bot = (FH - 1) * FW + x
+        fbuf[FL_U + bot] = 0.0
+        fbuf[FL_V + bot] = 0.0
+    }
+    for y in 0..FH {
+        let row = y * FW
+        fbuf[FL_V + row] = 0.0
+        let right = row + (FW - 1)
+        fbuf[FL_U + right] = fbuf[FL_U + right] * 0.8
+        fbuf[FL_V + right] = fbuf[FL_V + right] * 0.8
+    }
+    for i in 0..FCELLS {
+        if ubuf[i] != 0 {
+            fbuf[FL_U + i] = 0.0
+            fbuf[FL_V + i] = 0.0
+            fbuf[FL_DR + i] = 0.0
+            fbuf[FL_DG + i] = 0.0
+            fbuf[FL_DB + i] = 0.0
+        }
+    }
+}
+
+pub fn fluid_step(
+    mut fbuf: [f32],
+    ubuf: [u8],
+    mut pixels: [u32],
+    mut stats: [f32],
+    preset: u32,
+    palette: u32,
+    param: f32,
+    time_s: f32,
+    show_vectors: bool,
+    seed: u32,
+) -> u32 {
+    fluid_emit_preset(mut fbuf, ubuf, preset, palette, time_s)
+
+    let dt: f32 = 0.42
+    let vort_strength = 0.35 + param * 1.15
+    let dye_fade: f32 = 0.991 - (1.0 - param) * 0.004
+    let vel_fade: f32 = 0.996
+
+    // 1. Vorticity confinement (keeps curling eddies crisp and alive)
+    for y in 1..(FH - 1) {
+        let row = y * FW
+        for x in 1..(FW - 1) {
+            let i = row + x
+            let dv_dx = fbuf[FL_V + i + 1] - fbuf[FL_V + i - 1]
+            let du_dy = fbuf[FL_U + i + FW] - fbuf[FL_U + i - FW]
+            fbuf[FL_CURL + i] = (dv_dx - du_dy) * 0.5
+        }
+    }
+
+    for y in 2..(FH - 2) {
+        let row = y * FW
+        for x in 2..(FW - 2) {
+            let i = row + x
+            if ubuf[i] == 0 {
+                let c_l = std.f32.abs(fbuf[FL_CURL + i - 1])
+                let c_r = std.f32.abs(fbuf[FL_CURL + i + 1])
+                let c_d = std.f32.abs(fbuf[FL_CURL + i - FW])
+                let c_u = std.f32.abs(fbuf[FL_CURL + i + FW])
+                let nx = c_r - c_l
+                let ny = c_u - c_d
+                let mag = std.f32.sqrt(nx * nx + ny * ny) + 0.0001
+                let w = fbuf[FL_CURL + i]
+                let fx = (ny / mag) * w * vort_strength * dt
+                let fy = (-nx / mag) * w * vort_strength * dt
+                fbuf[FL_U + i] = std.f32.clamp(fbuf[FL_U + i] + fx, -18.0, 18.0)
+                fbuf[FL_V + i] = std.f32.clamp(fbuf[FL_V + i] + fy, -18.0, 18.0)
+            }
+        }
+    }
+
+    // 2. Divergence + Gauss-Seidel pressure projection (incompressible Navier-Stokes)
+    for y in 1..(FH - 1) {
+        let row = y * FW
+        for x in 1..(FW - 1) {
+            let i = row + x
+            if ubuf[i] != 0 {
+                fbuf[FL_DIV + i] = 0.0
+                fbuf[FL_P + i] = 0.0
+            } else {
+                let d = -0.5 * (
+                    (fbuf[FL_U + i + 1] - fbuf[FL_U + i - 1]) +
+                    (fbuf[FL_V + i + FW] - fbuf[FL_V + i - FW])
+                )
+                fbuf[FL_DIV + i] = d
+                fbuf[FL_P + i] = fbuf[FL_P + i] * 0.5
+            }
+        }
+    }
+
+    for _ in 0..12 {
+        for y in 1..(FH - 1) {
+            let row = y * FW
+            for x in 1..(FW - 1) {
+                let i = row + x
+                if ubuf[i] == 0 {
+                    let p_c = fbuf[FL_P + i]
+                    let p_l = if ubuf[i - 1] != 0 { p_c } else { fbuf[FL_P + i - 1] }
+                    let p_r = if ubuf[i + 1] != 0 { p_c } else { fbuf[FL_P + i + 1] }
+                    let p_d = if ubuf[i - FW] != 0 { p_c } else { fbuf[FL_P + i - FW] }
+                    let p_u = if ubuf[i + FW] != 0 { p_c } else { fbuf[FL_P + i + FW] }
+                    fbuf[FL_P + i] = (fbuf[FL_DIV + i] + p_l + p_r + p_d + p_u) * 0.25
+                }
+            }
+        }
+    }
+
+    for y in 1..(FH - 1) {
+        let row = y * FW
+        for x in 1..(FW - 1) {
+            let i = row + x
+            if ubuf[i] == 0 {
+                let p_c = fbuf[FL_P + i]
+                let p_l = if ubuf[i - 1] != 0 { p_c } else { fbuf[FL_P + i - 1] }
+                let p_r = if ubuf[i + 1] != 0 { p_c } else { fbuf[FL_P + i + 1] }
+                let p_d = if ubuf[i - FW] != 0 { p_c } else { fbuf[FL_P + i - FW] }
+                let p_u = if ubuf[i + FW] != 0 { p_c } else { fbuf[FL_P + i + FW] }
+                fbuf[FL_U + i] = fbuf[FL_U + i] - 0.5 * (p_r - p_l)
+                fbuf[FL_V + i] = fbuf[FL_V + i] - 0.5 * (p_u - p_d)
+            }
+        }
+    }
+
+    fluid_enforce_bounds(mut fbuf, ubuf)
+
+    // 3. Copy previous state for semi-Lagrangian advection
+    for i in 0..FCELLS {
+        fbuf[FL_U0 + i] = fbuf[FL_U + i]
+        fbuf[FL_V0 + i] = fbuf[FL_V + i]
+        fbuf[FL_DR0 + i] = fbuf[FL_DR + i]
+        fbuf[FL_DG0 + i] = fbuf[FL_DG + i]
+        fbuf[FL_DB0 + i] = fbuf[FL_DB + i]
+    }
+
+    // 4. Advect velocity & RGB dye
+    let ke_sum: f32 = 0.0
+    let max_spd: f32 = 0.0
+    let curl_sum: f32 = 0.0
+
+    for y in 1..(FH - 1) {
+        let row = y * FW
+        let yf = y.to_f32()
+        for x in 1..(FW - 1) {
+            let i = row + x
+            if ubuf[i] == 0 {
+                let u = fbuf[FL_U0 + i]
+                let v = fbuf[FL_V0 + i]
+                let bx = x.to_f32() - u * dt
+                let by = yf - v * dt
+                let nu = fluid_sample_bilerp(fbuf, FL_U0, bx, by) * vel_fade
+                let nv = fluid_sample_bilerp(fbuf, FL_V0, bx, by) * vel_fade
+                fbuf[FL_U + i] = nu
+                fbuf[FL_V + i] = nv
+                fbuf[FL_DR + i] = fluid_sample_bilerp(fbuf, FL_DR0, bx, by) * dye_fade
+                fbuf[FL_DG + i] = fluid_sample_bilerp(fbuf, FL_DG0, bx, by) * dye_fade
+                fbuf[FL_DB + i] = fluid_sample_bilerp(fbuf, FL_DB0, bx, by) * dye_fade
+
+                let s2 = nu * nu + nv * nv
+                ke_sum += s2
+                let sp = std.f32.sqrt(s2)
+                if sp > max_spd {
+                    max_spd = sp
+                }
+                curl_sum += std.f32.abs(fbuf[FL_CURL + i])
+            }
+        }
+    }
+
+    fluid_enforce_bounds(mut fbuf, ubuf)
+
+    // 5. Bilinear render dye field + anti-aliased obstacle coverage into 320x200 RGBA
+    let (bgr, bgg, bgb) = palette_bg(palette)
+    for py in 0..H {
+        let fy = py.to_f32() * 0.5
+        let y0 = clamp_u64(fy.to_i64(), 0, (FH - 1).to_i64())
+        let y1 = if y0 + 1 < FH { y0 + 1 } else { y0 }
+        let ty = fy - y0.to_f32()
+        for px in 0..W {
+            let fx = px.to_f32() * 0.5
+            let x0 = clamp_u64(fx.to_i64(), 0, (FW - 1).to_i64())
+            let x1 = if x0 + 1 < FW { x0 + 1 } else { x0 }
+            let tx = fx - x0.to_f32()
+
+            let o00 = if ubuf[fidx(x0, y0)] != 0 { 1.0 } else { 0.0 }
+            let o10 = if ubuf[fidx(x1, y0)] != 0 { 1.0 } else { 0.0 }
+            let o01 = if ubuf[fidx(x0, y1)] != 0 { 1.0 } else { 0.0 }
+            let o11 = if ubuf[fidx(x1, y1)] != 0 { 1.0 } else { 0.0 }
+            let oa = o00 + (o10 - o00) * tx
+            let ob = o01 + (o11 - o01) * tx
+            let mask = oa + (ob - oa) * ty
+
+            let dr = fluid_sample_bilerp(fbuf, FL_DR, fx, fy)
+            let dg = fluid_sample_bilerp(fbuf, FL_DG, fx, fy)
+            let db = fluid_sample_bilerp(fbuf, FL_DB, fx, fy)
+            // Soft filmic tone-mapping
+            let fr = bgr + (dr / (1.0 + dr * 0.42)) * 255.0
+            let fg = bgg + (dg / (1.0 + dg * 0.42)) * 255.0
+            let fb = bgb + (db / (1.0 + db * 0.42)) * 255.0
+
+            if mask > 0.01 {
+                // Smooth glowing rim where obstacle meets fluid
+                let rim = std.f32.clamp(1.0 - std.f32.abs(mask - 0.52) * 3.1, 0.0, 1.0)
+                let (hr, hg, hb) = palette_rgb(palette, 0.88)
+                let or_c = 18.0 + rim * (hr * 0.65 + 72.0)
+                let og_c = 15.0 + rim * (hg * 0.60 + 62.0)
+                let ob_c = 22.0 + rim * (hb * 0.60 + 68.0)
+                let k = std.f32.smoothstep(0.08, 0.92, mask)
+                pixels[pidx(px, py)] = pack_rgba(
+                    fr + (or_c - fr) * k,
+                    fg + (og_c - fg) * k,
+                    fb + (ob_c - fb) * k,
+                )
+            } else {
+                pixels[pidx(px, py)] = pack_rgba(fr, fg, fb)
+            }
+        }
+    }
+
+    // 6. Advect & additively splat 14,000 luminous tracer particles
+    let s = seed
+    let alive_p: f32 = 0.0
+    for i in 0..FL_PARTS {
+        let px = fbuf[FL_PX + i]
+        let py = fbuf[FL_PY + i]
+        let age = fbuf[FL_PA + i] + 0.0045
+        let vx = fluid_sample_bilerp(fbuf, FL_U, px, py)
+        let vy = fluid_sample_bilerp(fbuf, FL_V, px, py)
+        let nx = px + vx * 0.55
+        let ny = py + vy * 0.55
+
+        let need_respawn = age > 1.0 || nx < 1.0 || nx >= (FW - 1).to_f32() || ny < 1.0 || ny >= (FH - 1).to_f32()
+        if !need_respawn {
+            let ox = clamp_u64(nx.to_i64(), 0, (FW - 1).to_i64())
+            let oy = clamp_u64(ny.to_i64(), 0, (FH - 1).to_i64())
+            if ubuf[fidx(ox, oy)] != 0 {
+                need_respawn = true
+            }
+        }
+
+        if need_respawn {
+            let (s1, rx) = rng_unit(s)
+            let (s2, ry) = rng_unit(s1)
+            s = s2
+            if preset == 0 {
+                // Feed fresh tracers at tunnel inlet
+                nx = 2.5 + rx * 10.0
+                ny = 10.0 + ry * (FH - 20).to_f32()
+            } else {
+                nx = 2.0 + rx * (FW - 4).to_f32()
+                ny = 2.0 + ry * (FH - 4).to_f32()
+            }
+            age = 0.0
+        }
+
+        fbuf[FL_PX + i] = nx
+        fbuf[FL_PY + i] = ny
+        fbuf[FL_PA + i] = age
+
+        let spd = std.f32.sqrt(vx * vx + vy * vy)
+        if spd > 0.12 {
+            alive_p += 1.0
+            let sx = clamp_u64((nx * 2.0).to_i64(), 0, (W - 1).to_i64())
+            let sy = clamp_u64((ny * 2.0).to_i64(), 0, (H - 1).to_i64())
+            let pi = pidx(sx, sy)
+            let cur = pixels[pi]
+            let cr = (cur & 255).to_f32()
+            let cg = ((cur >> 8) & 255).to_f32()
+            let cb = ((cur >> 16) & 255).to_f32()
+            let heat = std.f32.clamp(spd * 0.16, 0.0, 1.0)
+            let (pr, pg, pb) = palette_rgb(palette, 0.42 + heat * 0.56)
+            let fade = std.f32.sin(age * std.f32.PI) * (0.16 + heat * 0.34)
+            pixels[pi] = pack_rgba(cr + pr * fade, cg + pg * fade, cb + pb * fade)
+        }
+    }
+
+    // 7. Optional crisp velocity vector field overlay (rendered directly in Blood!)
+    if show_vectors {
+        for gy in 0..10 {
+            let cy = gy * 10 + 5
+            for gx in 0..16 {
+                let cx = gx * 10 + 5
+                let i = fidx(cx, cy)
+                if ubuf[i] == 0 {
+                    let vx = fbuf[FL_U + i]
+                    let vy = fbuf[FL_V + i]
+                    let sp = std.f32.sqrt(vx * vx + vy * vy)
+                    if sp > 0.15 {
+                        let scale = std.f32.min(sp * 1.4, 8.0) / sp
+                        let ex = vx * scale
+                        let ey = vy * scale
+                        for step in 0..7 {
+                            let t = step.to_f32() / 6.0
+                            let px = clamp_u64(((cx.to_f32() + ex * t) * 2.0).to_i64(), 0, (W - 1).to_i64())
+                            let py = clamp_u64(((cy.to_f32() + ey * t) * 2.0).to_i64(), 0, (H - 1).to_i64())
+                            let pi = pidx(px, py)
+                            if step == 6 {
+                                pixels[pi] = pack_rgba(255.0, 240.0, 224.0)
+                            } else {
+                                let cur = pixels[pi]
+                                let cr = (cur & 255).to_f32()
+                                let cg = ((cur >> 8) & 255).to_f32()
+                                let cb = ((cur >> 16) & 255).to_f32()
+                                pixels[pi] = pack_rgba(cr + 95.0, cg + 95.0, cb + 100.0)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let inv = 1.0 / FCELLS.to_f32()
+    stats[0] = std.f32.clamp(std.f32.sqrt(ke_sum * inv) * 0.25, 0.0, 1.0)
+    stats[1] = std.f32.clamp(max_spd * 0.08, 0.0, 1.0)
+    stats[2] = std.f32.clamp(curl_sum * inv * 0.65, 0.0, 1.0)
+    stats[3] = std.f32.clamp(alive_p / FL_PARTS.to_f32(), 0.0, 1.0)
+    stats[4] = vort_strength * 0.5
+    stats[5] = 1.0
+    stats[6] = FL_PARTS.to_f32()
+    stats[7] = max_spd
+    s
+}

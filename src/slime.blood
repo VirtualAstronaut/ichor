@@ -1,0 +1,243 @@
+namespace ichor
+
+// Physarum polycephalum chemotaxis simulation (32,000 autonomous sensory agents!)
+const S_TRAIL_A: u64 = 0
+const S_TRAIL_B: u64 = 64000
+const S_AG_X: u64 = 128000
+const S_AG_Y: u64 = 160000
+const S_AG_A: u64 = 192000
+const S_AGENTS: u64 = 32000
+
+priv fn slime_params(preset: u32, param: f32) -> (f32, f32, f32, f32, f32) {
+    // Returns: (sensor_angle, sensor_dist, turn_speed, move_speed, decay)
+    let mod_d = (param - 0.5) * 0.04
+    let decay = std.f32.clamp(0.92 + mod_d, 0.80, 0.985)
+    if preset == 1 {
+        // Mycelium: wide sensing, feathery web
+        (0.62, 11.0, 0.34, 1.15, decay)
+    } else if preset == 2 {
+        // Coral: tight loops and cellular rings
+        (0.92, 6.5, 0.58, 1.05, std.f32.clamp(decay - 0.02, 0.78, 0.96))
+    } else if preset == 3 {
+        // Swarm: fast sweeping vortex filaments
+        (0.32, 15.0, 0.22, 1.65, std.f32.clamp(decay + 0.015, 0.84, 0.985))
+    } else {
+        // Vascular: Blood signature branching capillaries
+        (0.45, 9.0, 0.38, 1.25, decay)
+    }
+}
+
+pub fn slime_reset(mut fbuf: [f32], preset: u32, seed: u32) -> u32 {
+    for i in 0..PIXEL_COUNT {
+        fbuf[S_TRAIL_A + i] = 0.0
+        fbuf[S_TRAIL_B + i] = 0.0
+    }
+    let s = seed
+    let cx = W.to_f32() * 0.5
+    let cy = H.to_f32() * 0.5
+    let tau = std.f32.TAU
+    let pi = std.f32.PI
+
+    for i in 0..S_AGENTS {
+        let (s1, u1) = rng_unit(s)
+        let (s2, u2) = rng_unit(s1)
+        let (s3, u3) = rng_unit(s2)
+        s = s3
+
+        let ax: f32 = cx
+        let ay: f32 = cy
+        let ang: f32 = u3 * tau
+
+        if preset == 1 {
+            // Mycelium: scattered across the whole petri dish
+            ax = u1 * W.to_f32()
+            ay = u2 * H.to_f32()
+            ang = u3 * tau
+        } else if preset == 2 {
+            // Coral: tight concentric ring radiating outward
+            let rad = 18.0 + u1 * 18.0
+            let th = u2 * tau
+            ax = cx + std.f32.cos(th) * rad
+            ay = cy + std.f32.sin(th) * rad
+            ang = th
+        } else if preset == 3 {
+            // Swarm: swirling ring facing tangentially
+            let rad = 32.0 + u1 * 56.0
+            let th = u2 * tau
+            ax = cx + std.f32.cos(th) * rad
+            ay = cy + std.f32.sin(th) * rad
+            ang = th + pi * 0.55
+        } else {
+            // Vascular: lush central ring pointing inward
+            let rad = std.f32.sqrt(u1) * 78.0
+            let th = u2 * tau
+            ax = cx + std.f32.cos(th) * rad
+            ay = cy + std.f32.sin(th) * rad
+            ang = th + pi
+        }
+
+        fbuf[S_AG_X + i] = wrap_f32(ax, W.to_f32())
+        fbuf[S_AG_Y + i] = wrap_f32(ay, H.to_f32())
+        fbuf[S_AG_A + i] = ang
+    }
+    s
+}
+
+pub fn slime_brush(
+    mut fbuf: [f32],
+    x: f32,
+    y: f32,
+    radius: f32,
+    tool: u32,
+) {
+    let r = std.f32.clamp(radius, 4.0, 36.0)
+    let r2 = r * r
+    let x0 = clamp_u64((x - r).to_i64(), 0, (W - 1).to_i64())
+    let x1 = clamp_u64((x + r).to_i64(), 0, (W - 1).to_i64())
+    let y0 = clamp_u64((y - r).to_i64(), 0, (H - 1).to_i64())
+    let y1 = clamp_u64((y + r).to_i64(), 0, (H - 1).to_i64())
+    let repel = tool == 1
+
+    for py in y0..=y1 {
+        let dy = py.to_f32() - y
+        for px in x0..=x1 {
+            let dx = px.to_f32() - x
+            let d2 = dx * dx + dy * dy
+            if d2 <= r2 {
+                let fall = 1.0 - d2 / (r2 + 0.001)
+                let idx = pidx(px, py)
+                if repel {
+                    fbuf[S_TRAIL_A + idx] = fbuf[S_TRAIL_A + idx] * (1.0 - fall * 0.92)
+                } else {
+                    fbuf[S_TRAIL_A + idx] = std.f32.clamp(fbuf[S_TRAIL_A + idx] + fall * 1.4, 0.0, 4.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn slime_sample(fbuf: [f32], x: f32, y: f32) -> f32 {
+    let wx = wrap_f32(x, W.to_f32())
+    let wy = wrap_f32(y, H.to_f32())
+    let ix = clamp_u64(wx.to_i64(), 0, (W - 1).to_i64())
+    let iy = clamp_u64(wy.to_i64(), 0, (H - 1).to_i64())
+    fbuf[S_TRAIL_A + pidx(ix, iy)]
+}
+
+pub fn slime_step(
+    mut fbuf: [f32],
+    mut pixels: [u32],
+    mut stats: [f32],
+    preset: u32,
+    palette: u32,
+    param: f32,
+    seed: u32,
+) -> u32 {
+    let (sensor_ang, sensor_dist, turn_spd, move_spd, decay) = slime_params(preset, param)
+    let w_f = W.to_f32()
+    let h_f = H.to_f32()
+    let s = seed
+    let turns: f32 = 0.0
+
+    // Update all 32,000 agents
+    for i in 0..S_AGENTS {
+        let ax = fbuf[S_AG_X + i]
+        let ay = fbuf[S_AG_Y + i]
+        let ang = fbuf[S_AG_A + i]
+
+        let ca = std.f32.cos(ang)
+        let sa = std.f32.sin(ang)
+        let cl = std.f32.cos(ang - sensor_ang)
+        let sl = std.f32.sin(ang - sensor_ang)
+        let cr = std.f32.cos(ang + sensor_ang)
+        let sr = std.f32.sin(ang + sensor_ang)
+
+        let f_c = slime_sample(fbuf, ax + ca * sensor_dist, ay + sa * sensor_dist)
+        let f_l = slime_sample(fbuf, ax + cl * sensor_dist, ay + sl * sensor_dist)
+        let f_r = slime_sample(fbuf, ax + cr * sensor_dist, ay + sr * sensor_dist)
+
+        let (s1, rval) = rng_unit(s)
+        s = s1
+
+        let next_ang = ang
+        if f_c > f_l && f_c > f_r {
+            // Stay locked on trail
+        } else if f_c < f_l && f_c < f_r {
+            let jitter = (rval - 0.5) * 2.0 * turn_spd
+            next_ang = ang + jitter
+            turns += std.f32.abs(jitter)
+        } else if f_l > f_r {
+            next_ang = ang - turn_spd * (0.65 + rval * 0.5)
+            turns += turn_spd
+        } else if f_r > f_l {
+            next_ang = ang + turn_spd * (0.65 + rval * 0.5)
+            turns += turn_spd
+        } else {
+            next_ang = ang + (rval - 0.5) * 0.14
+        }
+
+        let nx = wrap_f32(ax + std.f32.cos(next_ang) * move_spd, w_f)
+        let ny = wrap_f32(ay + std.f32.sin(next_ang) * move_spd, h_f)
+        fbuf[S_AG_X + i] = nx
+        fbuf[S_AG_Y + i] = ny
+        fbuf[S_AG_A + i] = next_ang
+
+        let ix = clamp_u64(nx.to_i64(), 0, (W - 1).to_i64())
+        let iy = clamp_u64(ny.to_i64(), 0, (H - 1).to_i64())
+        let idx = pidx(ix, iy)
+        let dep = fbuf[S_TRAIL_A + idx] + 0.52
+        fbuf[S_TRAIL_A + idx] = if dep > 4.0 { 4.0 } else { dep }
+    }
+
+    // Fast 3x3 diffuse + decay into TRAIL_B, then swap copy & shade
+    let total: f32 = 0.0
+    let peak: f32 = 0.0
+    let active: f32 = 0.0
+    let inv9: f32 = 0.11111111
+
+    for y in 0..H {
+        let ym = if y == 0 { H - 1 } else { y - 1 }
+        let yp = if y + 1 == H { 0 } else { y + 1 }
+        let r0 = ym * W
+        let r1 = y * W
+        let r2 = yp * W
+        for x in 0..W {
+            let xm = if x == 0 { W - 1 } else { x - 1 }
+            let xp = if x + 1 == W { 0 } else { x + 1 }
+            let sum =
+                fbuf[S_TRAIL_A + r0 + xm] + fbuf[S_TRAIL_A + r0 + x] + fbuf[S_TRAIL_A + r0 + xp] +
+                fbuf[S_TRAIL_A + r1 + xm] + fbuf[S_TRAIL_A + r1 + x] + fbuf[S_TRAIL_A + r1 + xp] +
+                fbuf[S_TRAIL_A + r2 + xm] + fbuf[S_TRAIL_A + r2 + x] + fbuf[S_TRAIL_A + r2 + xp]
+            let v = sum * inv9 * decay
+            fbuf[S_TRAIL_B + r1 + x] = v
+        }
+    }
+
+    for i in 0..PIXEL_COUNT {
+        let v = fbuf[S_TRAIL_B + i]
+        fbuf[S_TRAIL_A + i] = v
+        // Smooth Reinhard/filmic tone-mapping preserves delicate internal vein detail
+        let t = std.f32.clamp(v / (1.15 + v * 0.58), 0.0, 1.0)
+        let (cr, cg, cb) = palette_rgb(palette, t * 0.94)
+        let core = std.f32.clamp((v - 2.1) * 0.32, 0.0, 1.0) * 32.0
+        pixels[i] = pack_rgba(cr + core, cg + core * 0.85, cb + core * 0.72)
+        total += v
+        if v > peak {
+            peak = v
+        }
+        if v > 0.08 {
+            active += 1.0
+        }
+    }
+
+    let inv = 1.0 / PIXEL_COUNT.to_f32()
+    stats[0] = std.f32.clamp(total * inv * 1.6, 0.0, 1.0)
+    stats[1] = std.f32.clamp(peak * 0.35, 0.0, 1.0)
+    stats[2] = std.f32.clamp(turns / (S_AGENTS.to_f32() * 0.5), 0.0, 1.0)
+    stats[3] = std.f32.clamp(active * inv, 0.0, 1.0)
+    stats[4] = decay
+    stats[5] = 1.0
+    stats[6] = S_AGENTS.to_f32()
+    stats[7] = sensor_ang
+    s
+}

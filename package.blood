@@ -1,0 +1,16 @@
+Package {
+    name: "ichor"
+    ffi: Ffi {
+        symbols: [
+            "ichor_width",
+            "ichor_height",
+            "ichor_fbuf_len",
+            "ichor_ubuf_len",
+            "ichor_stats_len",
+            "ichor_init",
+            "ichor_step",
+            "ichor_brush",
+            "ichor_reset"
+        ]
+    }
+}

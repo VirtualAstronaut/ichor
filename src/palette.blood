@@ -1,0 +1,176 @@
+namespace ichor
+
+// Display framebuffer dimensions (320x200 RGBA = 256 KB)
+pub const W: u64 = 320
+pub const H: u64 = 200
+pub const PIXEL_COUNT: u64 = 64000
+
+// Coarse simulation grid for Fluid, Gray-Scott, and Alchemy
+pub const FW: u64 = 160
+pub const FH: u64 = 100
+pub const FCELLS: u64 = 16000
+
+// Unified flat arena lengths (allocated once in Wasm linear memory)
+pub const FBUF_LEN: u64 = 262144
+pub const UBUF_LEN: u64 = 65536
+pub const STATS_LEN: u64 = 8
+
+// Simulation modes
+pub const MODE_FLUID: u32 = 0
+pub const MODE_SLIME: u32 = 1
+pub const MODE_CHEM: u32 = 2
+pub const MODE_ALCHEMY: u32 = 3
+
+// Wrapping 32-bit xorshift PRNG (zero allocation, deterministic)
+@overflow(wrap)
+pub fn rng_next(state: u32) -> u32 {
+    let x = state
+    if x == 0 {
+        x = 2463534242
+    }
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    x
+}
+
+pub fn rng_unit(state: u32) -> (u32, f32) {
+    let s = rng_next(state)
+    let f = (s & 16777215).to_f32() * 0.000000059604645
+    (s, f)
+}
+
+@overflow(wrap)
+pub fn hash_u32(n: u32) -> u32 {
+    let x = n
+    x = (x ^ (x >> 16)) * 2246822519
+    x = (x ^ (x >> 13)) * 3266489917
+    x = x ^ (x >> 16)
+    x
+}
+
+// Little-endian RGBA packed as u32 (R in byte 0, G in byte 1, B in byte 2, A in byte 3)
+@overflow(wrap)
+pub fn pack_rgba(r: f32, g: f32, b: f32) -> u32 {
+    let ri = std.f32.clamp(r, 0.0, 255.0).to_u32()
+    let gi = std.f32.clamp(g, 0.0, 255.0).to_u32()
+    let bi = std.f32.clamp(b, 0.0, 255.0).to_u32()
+    (255 << 24) | (bi << 16) | (gi << 8) | ri
+}
+
+@overflow(wrap)
+pub fn pack_rgba_u8(r: u32, g: u32, b: u32) -> u32 {
+    let rc = if r > 255 { 255 } else { r }
+    let gc = if g > 255 { 255 } else { g }
+    let bc = if b > 255 { 255 } else { b }
+    (255 << 24) | (bc << 16) | (gc << 8) | rc
+}
+
+priv fn lerp3(
+    r0: f32, g0: f32, b0: f32,
+    r1: f32, g1: f32, b1: f32,
+    t: f32,
+) -> (f32, f32, f32) {
+    let k = std.f32.clamp(t, 0.0, 1.0)
+    (r0 + (r1 - r0) * k, g0 + (g1 - g0) * k, b0 + (b1 - b0) * k)
+}
+
+// 5 curated color palettes (0=Ichor, 1=Abyss, 2=Corona, 3=Algae, 4=Obsidian)
+pub fn palette_rgb(palette: u32, t_in: f32) -> (f32, f32, f32) {
+    let t = std.f32.clamp(t_in, 0.0, 1.0)
+    if palette == 1 {
+        // Abyss (Bioluminescent ocean)
+        if t < 0.25 {
+            lerp3(4.0, 7.0, 16.0, 10.0, 52.0, 92.0, t * 4.0)
+        } else if t < 0.55 {
+            lerp3(10.0, 52.0, 92.0, 16.0, 186.0, 202.0, (t - 0.25) / 0.30)
+        } else if t < 0.82 {
+            lerp3(16.0, 186.0, 202.0, 114.0, 250.0, 206.0, (t - 0.55) / 0.27)
+        } else {
+            lerp3(114.0, 250.0, 206.0, 240.0, 255.0, 250.0, (t - 0.82) / 0.18)
+        }
+    } else if palette == 2 {
+        // Corona (Solar magenta-gold)
+        if t < 0.25 {
+            lerp3(9.0, 5.0, 14.0, 68.0, 14.0, 92.0, t * 4.0)
+        } else if t < 0.55 {
+            lerp3(68.0, 14.0, 92.0, 214.0, 32.0, 118.0, (t - 0.25) / 0.30)
+        } else if t < 0.82 {
+            lerp3(214.0, 32.0, 118.0, 255.0, 168.0, 34.0, (t - 0.55) / 0.27)
+        } else {
+            lerp3(255.0, 168.0, 34.0, 255.0, 248.0, 214.0, (t - 0.82) / 0.18)
+        }
+    } else if palette == 3 {
+        // Algae (Acid botanical phosphor)
+        if t < 0.25 {
+            lerp3(6.0, 10.0, 8.0, 18.0, 68.0, 38.0, t * 4.0)
+        } else if t < 0.55 {
+            lerp3(18.0, 68.0, 38.0, 82.0, 184.0, 44.0, (t - 0.25) / 0.30)
+        } else if t < 0.82 {
+            lerp3(82.0, 184.0, 44.0, 206.0, 248.0, 62.0, (t - 0.55) / 0.27)
+        } else {
+            lerp3(206.0, 248.0, 62.0, 248.0, 255.0, 224.0, (t - 0.82) / 0.18)
+        }
+    } else if palette == 4 {
+        // Obsidian (Editorial monochrome + vermilion flash)
+        if t < 0.32 {
+            lerp3(10.0, 10.0, 12.0, 56.0, 58.0, 66.0, t / 0.32)
+        } else if t < 0.68 {
+            lerp3(56.0, 58.0, 66.0, 178.0, 176.0, 172.0, (t - 0.32) / 0.36)
+        } else if t < 0.88 {
+            lerp3(178.0, 176.0, 172.0, 255.0, 68.0, 48.0, (t - 0.68) / 0.20)
+        } else {
+            lerp3(255.0, 68.0, 48.0, 255.0, 244.0, 232.0, (t - 0.88) / 0.12)
+        }
+    } else {
+        // Ichor (Signature Blood crimson-amber)
+        if t < 0.22 {
+            lerp3(7.0, 5.0, 8.0, 74.0, 7.0, 24.0, t / 0.22)
+        } else if t < 0.52 {
+            lerp3(74.0, 7.0, 24.0, 214.0, 28.0, 52.0, (t - 0.22) / 0.30)
+        } else if t < 0.80 {
+            lerp3(214.0, 28.0, 52.0, 255.0, 112.0, 52.0, (t - 0.52) / 0.28)
+        } else {
+            lerp3(255.0, 112.0, 52.0, 255.0, 236.0, 202.0, (t - 0.80) / 0.20)
+        }
+    }
+}
+
+pub fn palette_bg(palette: u32) -> (f32, f32, f32) {
+    palette_rgb(palette, 0.0)
+}
+
+pub fn clamp_u64(v: i64, lo: i64, hi: i64) -> u64 {
+    if v < lo {
+        lo.to_u64()
+    } else if v > hi {
+        hi.to_u64()
+    } else {
+        v.to_u64()
+    }
+}
+
+pub fn wrap_f32(v: f32, limit: f32) -> f32 {
+    let x = v
+    if x < 0.0 {
+        x += limit
+    }
+    if x >= limit {
+        x -= limit
+    }
+    if x < 0.0 {
+        0.0
+    } else if x >= limit {
+        limit - 0.001
+    } else {
+        x
+    }
+}
+
+pub fn fidx(x: u64, y: u64) -> u64 {
+    y * FW + x
+}
+
+pub fn pidx(x: u64, y: u64) -> u64 {
+    y * W + x
+}

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>ICHOR — Blood × WebAssembly Physics Studio</title>
+  <meta name="description" content="Four real-time zero-GC physics simulations compiled from pure safe Blood to a 26 KB gzipped WebAssembly binary with zero imports." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2309060a'/%3E%3Cpath d='M16 5C16 5 8 14.2 8 19.8A8 8 0 0 0 24 19.8C24 14.2 16 5 16 5Z' fill='%23e5253f'/%3E%3Ccircle cx='13.2' cy='20.5' r='2.1' fill='%23ffc7a3' fill-opacity='0.75'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="stage" id="stage">
+    <canvas id="canvas"></canvas>
+    <div class="vignette" aria-hidden="true"></div>
+    <div class="grain" aria-hidden="true"></div>
+
+    <!-- Custom brush reticle -->
+    <div class="reticle" id="reticle" aria-hidden="true"></div>
+
+    <!-- Loading veil -->
+    <div class="loader" id="loader">
+      <div class="loader-drop"></div>
+      <div class="loader-text">
+        <span>INITIALIZING <strong>ICHOR.WASM</strong></span>
+        <small>Blood 0.0.23 · wasm32-unknown-unknown</small>
+      </div>
+    </div>
+
+    <!-- Top-left Brand & Blood Badge -->
+    <header class="hud-tl">
+      <div class="brand-card">
+        <span class="pulse-dot" id="pulseDot"></span>
+        <span class="brand-name">ICHOR</span>
+        <button class="lang-badge" id="openSourceBadge" title="Inspect compiled Blood source & Wasm binary">
+          <span class="badge-lang">BLOOD 0.0.23</span>
+          <span class="badge-sep">→</span>
+          <span class="badge-wasm" id="wasmSizeBadge">WASM</span>
+        </button>
+      </div>
+      <div class="brand-sub" id="modeCaption">
+        Navier-Stokes stable fluids · 14k particles · 0 imports · 0 GC
+      </div>
+    </header>
+
+    <!-- Top-right Telemetry & Actions -->
+    <aside class="hud-tr">
+      <div class="metrics" id="metrics">
+        <span class="metric"><b id="statFps">--</b><small>FPS</small></span>
+        <span class="metric-div"></span>
+        <span class="metric"><b id="statMs">--</b><small>MS</small></span>
+        <span class="metric-div"></span>
+        <span class="metric"><b id="statGzip">26K</b><small>GZ</small></span>
+        <span class="metric-div"></span>
+        <span class="metric energy-wrap" title="Live simulation energy computed in Blood">
+          <span class="energy-bar"><i id="energyFill"></i></span>
+        </span>
+      </div>
+      <div class="actions">
+        <button class="icon-btn" id="btnAudio" title="Toggle generative audio (M)" aria-label="Toggle audio">
+          <svg viewBox="0 0 24 24" class="ico-off"><path d="M11 5L6 9H2v6h4l5 4V5z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+          <svg viewBox="0 0 24 24" class="ico-on"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </button>
+        <button class="icon-btn" id="btnSource" title="Inspect Blood source code (C)" aria-label="View Blood source">
+          <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        </button>
+        <button class="icon-btn" id="btnShot" title="Save PNG screenshot (S)" aria-label="Save screenshot">
+          <svg viewBox="0 0 24 24"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        </button>
+        <button class="icon-btn" id="btnPause" title="Pause / Resume (Space)" aria-label="Pause or resume">
+          <svg viewBox="0 0 24 24" class="ico-pause"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          <svg viewBox="0 0 24 24" class="ico-play"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        </button>
+        <button class="icon-btn" id="btnFull" title="Toggle fullscreen (F)" aria-label="Fullscreen">
+          <svg viewBox="0 0 24 24"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Ephemeral hint -->
+    <div class="hint" id="hint">
+      <span>Drag to sculpt</span>
+      <span class="hint-dot">·</span>
+      <span>Right-click secondary</span>
+      <span class="hint-dot">·</span>
+      <span>Keys 1–4 switch engines</span>
+    </div>
+
+    <!-- Tune popover -->
+    <div class="tune-popover" id="tunePopover" hidden>
+      <div class="tune-row">
+        <label for="brushSlider"><span>Brush</span><b id="brushVal">18</b></label>
+        <input id="brushSlider" type="range" min="4" max="40" value="18" />
+      </div>
+      <div class="tune-row">
+        <label for="paramSlider"><span id="paramLabel">Vorticity</span><b id="paramVal">55%</b></label>
+        <input id="paramSlider" type="range" min="0" max="100" value="55" />
+      </div>
+      <div class="tune-row tune-btns">
+        <button class="pill-btn" id="btnReset">Reset Preset</button>
+        <button class="pill-btn pill-btn-accent" id="btnRandomPalette">Next Palette</button>
+      </div>
+    </div>
+
+    <!-- Bottom floating glass dock -->
+    <nav class="dock" aria-label="Simulation controls">
+      <div class="dock-row dock-primary">
+        <div class="modes" role="tablist" aria-label="Simulation engines">
+          <button class="mode-tab active" data-mode="0" role="tab" aria-selected="true">Fluid</button>
+          <button class="mode-tab" data-mode="1" role="tab" aria-selected="false">Slime</button>
+          <button class="mode-tab" data-mode="2" role="tab" aria-selected="false">Chem</button>
+          <button class="mode-tab" data-mode="3" role="tab" aria-selected="false">Alchemy</button>
+        </div>
+
+        <span class="dock-sep"></span>
+
+        <div class="palettes" id="palettes" aria-label="Color palettes"></div>
+
+        <span class="dock-sep"></span>
+
+        <button class="tune-toggle" id="btnTune" aria-expanded="false" title="Tune parameters">
+          <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+          <span>Tune</span>
+        </button>
+
+        <button class="dock-action" id="btnQuickReset" title="Reset scene (R)" aria-label="Reset scene">
+          <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+      </div>
+
+      <div class="dock-row dock-secondary">
+        <div class="tools" id="tools"></div>
+        <span class="dock-sep"></span>
+        <div class="presets" id="presets"></div>
+      </div>
+    </nav>
+
+    <!-- Slide-over Blood Source & Wasm Inspector -->
+    <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+    <aside class="drawer" id="sourceDrawer" aria-hidden="true">
+      <div class="drawer-head">
+        <div>
+          <h2>Inside <code>ichor.wasm</code></h2>
+          <p>Pure safe Blood compiled directly to freestanding <code>wasm32-unknown-unknown</code></p>
+        </div>
+        <button class="icon-btn" id="btnCloseDrawer" aria-label="Close inspector">
+          <svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="drawer-stats">
+        <div><small>Binary</small><b id="dRawSize">-- KB</b></div>
+        <div><small>Gzipped</small><b id="dGzipSize">-- KB</b></div>
+        <div><small>Imports</small><b>0</b></div>
+        <div><small>Arena</small><b>1.35 MB</b></div>
+        <div><small>Unsafe</small><b>0 lines</b></div>
+        <div><small>GC Pauses</small><b>0</b></div>
+      </div>
+
+      <div class="drawer-exports">
+        <span class="section-label">Wasm Exports</span>
+        <div class="export-list" id="exportList"></div>
+      </div>
+
+      <div class="file-tabs" id="fileTabs"></div>
+      <div class="code-wrap">
+        <pre id="codeView"><code>Loading Blood source...</code></pre>
+      </div>
+
+      <div class="drawer-foot">
+        <a href="https://blood-lang.org/" target="_blank" rel="noopener">blood-lang.org ↗</a>
+        <a href="https://github.com/anomalyco/blood" target="_blank" rel="noopener">anomalyco/blood ↗</a>
+        <span>Built with <code>blood build --target wasm32-unknown-unknown --emit cdylib --opt 3</code></span>
+      </div>
+    </aside>
+
+    <!-- Toast notification -->
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

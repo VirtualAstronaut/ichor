@@ -1,0 +1,510 @@
+namespace ichor
+
+// Elemental Alchemy: Thermal cellular automata (160x100 -> 2x2 shaded 320x200)
+// Real chemical reactions: Oil ignition, Wood embers, Water+Fire=Steam, Acid etching!
+
+const EL_EMPTY: u8 = 0
+const EL_SAND: u8 = 1
+const EL_WATER: u8 = 2
+const EL_OIL: u8 = 3
+const EL_FIRE: u8 = 4
+const EL_WOOD: u8 = 5
+const EL_STONE: u8 = 6
+const EL_ACID: u8 = 7
+const EL_STEAM: u8 = 8
+const EL_SMOKE: u8 = 9
+
+// ubuf layout in Alchemy mode
+const AL_MAT: u64 = 0
+const AL_LIFE: u64 = 16000
+const AL_STAMP: u64 = 32000
+
+// fbuf layout in Alchemy mode (dynamic radiant glow map)
+const AL_GLOW: u64 = 0
+const AL_GLOW2: u64 = 16000
+
+priv fn al_set(mut ubuf: [u8], x: u64, y: u64, mat: u8, life: u8) {
+    if x < FW && y < FH {
+        let i = fidx(x, y)
+        ubuf[AL_MAT + i] = mat
+        ubuf[AL_LIFE + i] = life
+    }
+}
+
+priv fn al_swap(mut ubuf: [u8], a: u64, b: u64, stamp: u8) {
+    let ma = ubuf[AL_MAT + a]
+    let la = ubuf[AL_LIFE + a]
+    ubuf[AL_MAT + a] = ubuf[AL_MAT + b]
+    ubuf[AL_LIFE + a] = ubuf[AL_LIFE + b]
+    ubuf[AL_MAT + b] = ma
+    ubuf[AL_LIFE + b] = la
+    ubuf[AL_STAMP + a] = stamp
+    ubuf[AL_STAMP + b] = stamp
+}
+
+priv fn al_rect(mut ubuf: [u8], x0: u64, y0: u64, x1: u64, y1: u64, mat: u8, seed: u32) -> u32 {
+    let s = seed
+    let cx1 = if x1 >= FW { FW - 1 } else { x1 }
+    let cy1 = if y1 >= FH { FH - 1 } else { y1 }
+    for y in y0..=cy1 {
+        for x in x0..=cx1 {
+            s = rng_next(s)
+            al_set(mut ubuf, x, y, mat, (s & 255).to_u8())
+        }
+    }
+    s
+}
+
+pub fn alchemy_reset(mut fbuf: [f32], mut ubuf: [u8], preset: u32, seed: u32) -> u32 {
+    for i in 0..FCELLS {
+        ubuf[AL_MAT + i] = EL_EMPTY
+        ubuf[AL_LIFE + i] = 0
+        ubuf[AL_STAMP + i] = 0
+        fbuf[AL_GLOW + i] = 0.0
+        fbuf[AL_GLOW2 + i] = 0.0
+    }
+
+    let s = seed
+    if preset == 1 {
+        // Hourglass funnel pouring twin streams of sand into a pool
+        for y in 26..50 {
+            let gap = 50 - y
+            s = al_rect(mut ubuf, 34, y, 77 - gap / 2, y, EL_STONE, s)
+            s = al_rect(mut ubuf, 83 + gap / 2, y, 126, y, EL_STONE, s)
+        }
+        s = al_rect(mut ubuf, 48, 8, 112, 24, EL_SAND, s)
+        s = al_rect(mut ubuf, 30, 88, 130, 92, EL_STONE, s)
+        s = al_rect(mut ubuf, 30, 74, 34, 92, EL_STONE, s)
+        s = al_rect(mut ubuf, 126, 74, 130, 92, EL_STONE, s)
+        s = al_rect(mut ubuf, 36, 80, 124, 87, EL_WATER, s)
+    } else if preset == 2 {
+        // Acid Vat: stepped shelves dissolving under dripping acid
+        s = al_rect(mut ubuf, 22, 34, 96, 37, EL_STONE, s)
+        s = al_rect(mut ubuf, 62, 54, 138, 57, EL_STONE, s)
+        s = al_rect(mut ubuf, 22, 74, 138, 77, EL_WOOD, s)
+        s = al_rect(mut ubuf, 16, 90, 144, 94, EL_STONE, s)
+        s = al_rect(mut ubuf, 28, 22, 68, 33, EL_SAND, s)
+        s = al_rect(mut ubuf, 32, 10, 56, 18, EL_ACID, s)
+        s = al_rect(mut ubuf, 106, 42, 130, 53, EL_WATER, s)
+        s = al_rect(mut ubuf, 92, 82, 132, 89, EL_OIL, s)
+    } else if preset == 3 {
+        // Forge: volcanic fire rising under wooden bridge & water cistern
+        s = al_rect(mut ubuf, 20, 90, 140, 95, EL_STONE, s)
+        s = al_rect(mut ubuf, 44, 48, 116, 52, EL_WOOD, s)
+        s = al_rect(mut ubuf, 54, 24, 106, 28, EL_STONE, s)
+        s = al_rect(mut ubuf, 54, 12, 58, 28, EL_STONE, s)
+        s = al_rect(mut ubuf, 102, 12, 106, 28, EL_STONE, s)
+        s = al_rect(mut ubuf, 59, 14, 101, 23, EL_WATER, s)
+        s = al_rect(mut ubuf, 60, 82, 100, 89, EL_OIL, s)
+        s = al_rect(mut ubuf, 70, 74, 90, 80, EL_FIRE, s)
+    } else {
+        // Crucible: dramatic stone vessel with water, oil, timber bridge & spark
+        s = al_rect(mut ubuf, 24, 86, 136, 92, EL_STONE, s)
+        s = al_rect(mut ubuf, 24, 52, 30, 92, EL_STONE, s)
+        s = al_rect(mut ubuf, 130, 52, 136, 92, EL_STONE, s)
+        s = al_rect(mut ubuf, 31, 70, 129, 85, EL_WATER, s)
+        s = al_rect(mut ubuf, 31, 61, 129, 69, EL_OIL, s)
+        s = al_rect(mut ubuf, 42, 46, 118, 50, EL_WOOD, s)
+        s = al_rect(mut ubuf, 54, 30, 76, 45, EL_SAND, s)
+        s = al_rect(mut ubuf, 92, 40, 104, 45, EL_FIRE, s)
+        // Extra dry kindling on top of the timber bridge for long crackling flames
+        s = al_rect(mut ubuf, 48, 43, 62, 45, EL_WOOD, s)
+        s = al_rect(mut ubuf, 78, 42, 92, 45, EL_WOOD, s)
+        s = al_rect(mut ubuf, 62, 34, 72, 42, EL_SAND, s)
+    }
+    s
+}
+
+pub fn alchemy_brush(
+    mut ubuf: [u8],
+    x: f32,
+    y: f32,
+    radius: f32,
+    tool: u32,
+    seed: u32,
+) -> u32 {
+    let gx = x * 0.5
+    let gy = y * 0.5
+    let r = std.f32.clamp(radius * 0.42, 1.5, 16.0)
+    let r2 = r * r
+    let x0 = clamp_u64((gx - r).to_i64(), 0, (FW - 1).to_i64())
+    let x1 = clamp_u64((gx + r).to_i64(), 0, (FW - 1).to_i64())
+    let y0 = clamp_u64((gy - r).to_i64(), 0, (FH - 1).to_i64())
+    let y1 = clamp_u64((gy + r).to_i64(), 0, (FH - 1).to_i64())
+
+    // Tool mapping: 0=Sand, 1=Water, 2=Oil, 3=Fire, 4=Wood, 5=Stone, 6=Acid, 7=Erase
+    let mat = if tool == 0 {
+        EL_SAND
+    } else if tool == 1 {
+        EL_WATER
+    } else if tool == 2 {
+        EL_OIL
+    } else if tool == 3 {
+        EL_FIRE
+    } else if tool == 4 {
+        EL_WOOD
+    } else if tool == 5 {
+        EL_STONE
+    } else if tool == 6 {
+        EL_ACID
+    } else {
+        EL_EMPTY
+    }
+
+    let s = seed
+    let solid = mat == EL_STONE || mat == EL_WOOD || mat == EL_EMPTY
+    for py in y0..=y1 {
+        let dy = py.to_f32() - gy
+        for px in x0..=x1 {
+            let dx = px.to_f32() - gx
+            if dx * dx + dy * dy <= r2 {
+                let (s1, rv) = rng_unit(s)
+                s = s1
+                if solid || rv < 0.72 {
+                    let i = fidx(px, py)
+                    if mat == EL_EMPTY || ubuf[AL_MAT + i] == EL_EMPTY || solid {
+                        let life = if mat == EL_FIRE {
+                            (120 + (s & 110)).to_u8()
+                        } else {
+                            (s & 255).to_u8()
+                        }
+                        ubuf[AL_MAT + i] = mat
+                        ubuf[AL_LIFE + i] = life
+                    }
+                }
+            }
+        }
+    }
+    s
+}
+
+priv fn al_color(mat: u8, life: u8, palette: u32) -> (f32, f32, f32) {
+    let v = (life.to_f32() / 255.0 - 0.5) * 26.0
+    if mat == EL_SAND {
+        (224.0 + v, 184.0 + v * 0.85, 114.0 + v * 0.5)
+    } else if mat == EL_WATER {
+        (42.0 + v * 0.4, 128.0 + v * 0.6, 218.0 + v * 0.7)
+    } else if mat == EL_OIL {
+        (68.0 + v * 0.35, 52.0 + v * 0.3, 62.0 + v * 0.3)
+    } else if mat == EL_FIRE {
+        let t = std.f32.clamp(life.to_f32() / 210.0, 0.0, 1.0)
+        palette_rgb(palette, 0.45 + t * 0.55)
+    } else if mat == EL_WOOD {
+        (118.0 + v * 0.5, 76.0 + v * 0.4, 46.0 + v * 0.25)
+    } else if mat == EL_STONE {
+        (82.0 + v * 0.55, 84.0 + v * 0.55, 92.0 + v * 0.55)
+    } else if mat == EL_ACID {
+        (116.0 + v * 0.5, 246.0 + v * 0.3, 72.0 + v * 0.4)
+    } else if mat == EL_STEAM {
+        let a = life.to_f32() * 0.85
+        (165.0 + a * 0.35, 175.0 + a * 0.35, 192.0 + a * 0.35)
+    } else if mat == EL_SMOKE {
+        let a = life.to_f32() * 0.28
+        (48.0 + a, 46.0 + a, 52.0 + a)
+    } else {
+        palette_bg(palette)
+    }
+}
+
+pub fn alchemy_step(
+    mut fbuf: [f32],
+    mut ubuf: [u8],
+    mut pixels: [u32],
+    mut stats: [f32],
+    preset: u32,
+    palette: u32,
+    param: f32,
+    frame: u32,
+    seed: u32,
+) -> u32 {
+    let s = seed
+    let stamp = ((frame & 1) + 1).to_u8()
+    let left_first = (frame & 1) == 0
+
+    // Ambient preset spawners keep scenes alive!
+    if preset == 0 && (frame % 3) == 0 {
+        let x = 94 + ((frame / 3) % 7).to_u64()
+        let idx = fidx(x, 45)
+        if ubuf[AL_MAT + idx] == EL_EMPTY || ubuf[AL_MAT + idx] == EL_SMOKE {
+            s = rng_next(s)
+            ubuf[AL_MAT + idx] = EL_FIRE
+            ubuf[AL_LIFE + idx] = (145 + (s & 90)).to_u8()
+        }
+    } else if preset == 1 && (frame % 3) == 0 {
+        for dx in 0..3 {
+            let x = 78 + dx
+            let idx = fidx(x, 2)
+            if ubuf[AL_MAT + idx] == EL_EMPTY {
+                s = rng_next(s)
+                ubuf[AL_MAT + idx] = EL_SAND
+                ubuf[AL_LIFE + idx] = (s & 255).to_u8()
+            }
+        }
+    } else if preset == 2 && (frame % 5) == 0 {
+        let x = 38 + ((frame / 5) % 10).to_u64()
+        let idx = fidx(x, 2)
+        if ubuf[AL_MAT + idx] == EL_EMPTY {
+            s = rng_next(s)
+            ubuf[AL_MAT + idx] = EL_ACID
+            ubuf[AL_LIFE + idx] = (s & 255).to_u8()
+        }
+    } else if preset == 3 && (frame % 2) == 0 {
+        let x = 72 + ((frame) % 16).to_u64()
+        let idx = fidx(x, 86)
+        if ubuf[AL_MAT + idx] == EL_EMPTY || ubuf[AL_MAT + idx] == EL_SMOKE {
+            s = rng_next(s)
+            ubuf[AL_MAT + idx] = EL_FIRE
+            ubuf[AL_LIFE + idx] = (155 + (s & 90)).to_u8()
+        }
+    }
+
+    let fire_count: f32 = 0.0
+    let active_count: f32 = 0.0
+    let react_count: f32 = 0.0
+
+    // Bottom-to-top physics pass
+    for ry in 0..FH {
+        let y = FH - 1 - ry
+        for rx in 0..FW {
+            let x = if left_first { rx } else { FW - 1 - rx }
+            let i = fidx(x, y)
+            if ubuf[AL_STAMP + i] == stamp {
+                continue
+            }
+            let mat = ubuf[AL_MAT + i]
+            if mat == EL_EMPTY || mat == EL_STONE {
+                continue
+            }
+            active_count += 1.0
+            let (s1, rv) = rng_unit(s)
+            s = s1
+            let dir: i64 = if (s & 1) == 0 { -1 } else { 1 }
+
+            if mat == EL_SAND {
+                if y + 1 < FH {
+                    let down = fidx(x, y + 1)
+                    let dm = ubuf[AL_MAT + down]
+                    if dm == EL_EMPTY || dm == EL_WATER || dm == EL_OIL || dm == EL_SMOKE || dm == EL_STEAM {
+                        al_swap(mut ubuf, i, down, stamp)
+                        continue
+                    }
+                    let nx1 = x.to_i64() + dir
+                    let nx2 = x.to_i64() - dir
+                    if nx1 >= 0 && nx1 < FW.to_i64() {
+                        let d1 = fidx(nx1.to_u64(), y + 1)
+                        let m1 = ubuf[AL_MAT + d1]
+                        if m1 == EL_EMPTY || m1 == EL_WATER || m1 == EL_OIL {
+                            al_swap(mut ubuf, i, d1, stamp)
+                            continue
+                        }
+                    }
+                    if nx2 >= 0 && nx2 < FW.to_i64() {
+                        let d2 = fidx(nx2.to_u64(), y + 1)
+                        let m2 = ubuf[AL_MAT + d2]
+                        if m2 == EL_EMPTY || m2 == EL_WATER || m2 == EL_OIL {
+                            al_swap(mut ubuf, i, d2, stamp)
+                            continue
+                        }
+                    }
+                }
+            } else if mat == EL_WATER || mat == EL_OIL || mat == EL_ACID {
+                // Acid eats neighbors!
+                if mat == EL_ACID && y + 1 < FH {
+                    let down = fidx(x, y + 1)
+                    let dm = ubuf[AL_MAT + down]
+                    if dm == EL_WOOD || dm == EL_SAND || (dm == EL_STONE && rv < 0.08 + param * 0.12) {
+                        ubuf[AL_MAT + down] = EL_SMOKE
+                        ubuf[AL_LIFE + down] = 160
+                        react_count += 1.0
+                        if rv < 0.32 {
+                            ubuf[AL_MAT + i] = EL_EMPTY
+                        }
+                        ubuf[AL_STAMP + down] = stamp
+                        ubuf[AL_STAMP + i] = stamp
+                        continue
+                    }
+                }
+
+                // Gravity
+                if y + 1 < FH {
+                    let down = fidx(x, y + 1)
+                    let dm = ubuf[AL_MAT + down]
+                    let can_sink = dm == EL_EMPTY || dm == EL_SMOKE || dm == EL_STEAM || (mat == EL_WATER && dm == EL_OIL)
+                    if can_sink {
+                        al_swap(mut ubuf, i, down, stamp)
+                        continue
+                    }
+                    let nx1 = x.to_i64() + dir
+                    if nx1 >= 0 && nx1 < FW.to_i64() {
+                        let d1 = fidx(nx1.to_u64(), y + 1)
+                        let m1 = ubuf[AL_MAT + d1]
+                        if m1 == EL_EMPTY || (mat == EL_WATER && m1 == EL_OIL) {
+                            al_swap(mut ubuf, i, d1, stamp)
+                            continue
+                        }
+                    }
+                }
+                // Horizontal spread
+                let spread: u64 = if mat == EL_OIL { 1 } else { 2 }
+                let moved = for k in 1..=spread {
+                    let tx = x.to_i64() + dir * k.to_i64()
+                    if tx >= 0 && tx < FW.to_i64() {
+                        let ti = fidx(tx.to_u64(), y)
+                        if ubuf[AL_MAT + ti] == EL_EMPTY {
+                            al_swap(mut ubuf, i, ti, stamp)
+                            break true
+                        }
+                    }
+                } else {
+                    false
+                }
+                if !moved {
+                    let tx = x.to_i64() - dir
+                    if tx >= 0 && tx < FW.to_i64() {
+                        let ti = fidx(tx.to_u64(), y)
+                        if ubuf[AL_MAT + ti] == EL_EMPTY {
+                            al_swap(mut ubuf, i, ti, stamp)
+                        }
+                    }
+                }
+            } else if mat == EL_FIRE {
+                fire_count += 1.0
+                let life = ubuf[AL_LIFE + i]
+                let decay = 5 + (s & 11).to_u64()
+                if life.to_u64() <= decay {
+                    if rv < 0.35 {
+                        ubuf[AL_MAT + i] = EL_SMOKE
+                        ubuf[AL_LIFE + i] = 140
+                    } else {
+                        ubuf[AL_MAT + i] = EL_EMPTY
+                    }
+                    continue
+                }
+                ubuf[AL_LIFE + i] = (life.to_u64() - decay).to_u8()
+                fbuf[AL_GLOW + i] = std.f32.max(fbuf[AL_GLOW + i], 0.95)
+
+                // Check neighbors for combustion & steam
+                for dy in 0..3 {
+                    let ny = y.to_i64() + dy.to_i64() - 1
+                    if ny >= 0 && ny < FH.to_i64() {
+                        for dx in 0..3 {
+                            let nx = x.to_i64() + dx.to_i64() - 1
+                            if nx >= 0 && nx < FW.to_i64() {
+                                let ni = fidx(nx.to_u64(), ny.to_u64())
+                                let nm = ubuf[AL_MAT + ni]
+                                if nm == EL_OIL {
+                                    ubuf[AL_MAT + ni] = EL_FIRE
+                                    ubuf[AL_LIFE + ni] = 235
+                                    ubuf[AL_STAMP + ni] = stamp
+                                    react_count += 1.0
+                                } else if nm == EL_WOOD && rv < 0.05 + param * 0.08 {
+                                    ubuf[AL_MAT + ni] = EL_FIRE
+                                    ubuf[AL_LIFE + ni] = 210
+                                    ubuf[AL_STAMP + ni] = stamp
+                                    react_count += 1.0
+                                } else if nm == EL_WATER {
+                                    ubuf[AL_MAT + ni] = EL_STEAM
+                                    ubuf[AL_LIFE + ni] = 185
+                                    ubuf[AL_MAT + i] = EL_STEAM
+                                    ubuf[AL_LIFE + i] = 165
+                                    react_count += 1.0
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Rise upward with flicker
+                if y > 0 && ubuf[AL_MAT + i] == EL_FIRE {
+                    let tx = clamp_u64(x.to_i64() + (if rv < 0.35 { -1 } else if rv > 0.65 { 1 } else { 0 }), 0, (FW - 1).to_i64())
+                    let up = fidx(tx, y - 1)
+                    if ubuf[AL_MAT + up] == EL_EMPTY || ubuf[AL_MAT + up] == EL_SMOKE {
+                        al_swap(mut ubuf, i, up, stamp)
+                    }
+                }
+            } else if mat == EL_STEAM || mat == EL_SMOKE {
+                let life = ubuf[AL_LIFE + i]
+                if life <= 2 {
+                    // Steam near ceiling condenses lightly
+                    if mat == EL_STEAM && y < 14 && rv < 0.25 {
+                        ubuf[AL_MAT + i] = EL_WATER
+                        ubuf[AL_LIFE + i] = 180
+                    } else {
+                        ubuf[AL_MAT + i] = EL_EMPTY
+                    }
+                    continue
+                }
+                ubuf[AL_LIFE + i] = life - 2
+                if y > 0 {
+                    let tx = clamp_u64(x.to_i64() + (if rv < 0.4 { -1 } else if rv > 0.6 { 1 } else { 0 }), 0, (FW - 1).to_i64())
+                    let up = fidx(tx, y - 1)
+                    if ubuf[AL_MAT + up] == EL_EMPTY {
+                        al_swap(mut ubuf, i, up, stamp)
+                    }
+                }
+            }
+        }
+    }
+
+    // Radiance glow blur pass for fire and acid
+    for y in 0..FH {
+        let ym = if y == 0 { 0 } else { y - 1 }
+        let yp = if y + 1 < FH { y + 1 } else { FH - 1 }
+        for x in 0..FW {
+            let xm = if x == 0 { 0 } else { x - 1 }
+            let xp = if x + 1 < FW { x + 1 } else { FW - 1 }
+            let i = fidx(x, y)
+            let m = ubuf[AL_MAT + i]
+            let src = if m == EL_FIRE {
+                1.0
+            } else if m == EL_ACID {
+                0.55
+            } else {
+                0.0
+            }
+            let nb = (fbuf[AL_GLOW + fidx(xm, y)] + fbuf[AL_GLOW + fidx(xp, y)] +
+                      fbuf[AL_GLOW + fidx(x, ym)] + fbuf[AL_GLOW + fidx(x, yp)]) * 0.22
+            fbuf[AL_GLOW2 + i] = std.f32.max(src, nb * 0.92)
+        }
+    }
+    for i in 0..FCELLS {
+        fbuf[AL_GLOW + i] = fbuf[AL_GLOW2 + i]
+    }
+
+    // Render 160x100 -> crisp 320x200 with warm radiant lighting
+    let (gr, gg, gb) = palette_rgb(palette, 0.72)
+    for y in 0..FH {
+        for x in 0..FW {
+            let i = fidx(x, y)
+            let mat = ubuf[AL_MAT + i]
+            let life = ubuf[AL_LIFE + i]
+            let glow = fbuf[AL_GLOW + i]
+            let (br, bg, bb) = al_color(mat, life, palette)
+            let gadd = if mat == EL_EMPTY { glow * 0.52 } else { glow * 0.22 }
+            let col = pack_rgba(br + gr * gadd * 0.65, bg + gg * gadd * 0.65, bb + gb * gadd * 0.65)
+            // Subtle bevel highlight on top-left of 2x2 grain
+            let col_hi = if mat == EL_SAND || mat == EL_STONE || mat == EL_WOOD {
+                pack_rgba(br + 14.0 + gr * gadd * 0.65, bg + 14.0 + gg * gadd * 0.65, bb + 14.0 + gb * gadd * 0.65)
+            } else {
+                col
+            }
+            let px = x * 2
+            let py = y * 2
+            pixels[pidx(px, py)] = col_hi
+            pixels[pidx(px + 1, py)] = col
+            pixels[pidx(px, py + 1)] = col
+            pixels[pidx(px + 1, py + 1)] = col
+        }
+    }
+
+    let inv = 1.0 / FCELLS.to_f32()
+    stats[0] = std.f32.clamp((fire_count * 0.008) + react_count * 0.05 + active_count * inv * 0.3, 0.0, 1.0)
+    stats[1] = std.f32.clamp(fire_count * 0.004, 0.0, 1.0)
+    stats[2] = std.f32.clamp(react_count * 0.08, 0.0, 1.0)
+    stats[3] = std.f32.clamp(active_count * inv, 0.0, 1.0)
+    stats[4] = param
+    stats[5] = 1.0
+    stats[6] = active_count
+    stats[7] = fire_count
+    s
+}

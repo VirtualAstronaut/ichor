@@ -1,0 +1,162 @@
+namespace ichor
+
+// Zero-copy WebAssembly C-ABI exports (zero std.Unsafe, zero imports, zero GC!)
+
+@export("ichor_width")
+pub fn ichor_width() -> u32 {
+    W.to_u32()
+}
+
+@export("ichor_height")
+pub fn ichor_height() -> u32 {
+    H.to_u32()
+}
+
+@export("ichor_fbuf_len")
+pub fn ichor_fbuf_len() -> u32 {
+    FBUF_LEN.to_u32()
+}
+
+@export("ichor_ubuf_len")
+pub fn ichor_ubuf_len() -> u32 {
+    UBUF_LEN.to_u32()
+}
+
+@export("ichor_stats_len")
+pub fn ichor_stats_len() -> u32 {
+    STATS_LEN.to_u32()
+}
+
+priv fn check_buffers(fbuf: [f32], ubuf: [u8], pixels: [u32], stats: [f32]) -> bool {
+    fbuf.len() >= FBUF_LEN &&
+    ubuf.len() >= UBUF_LEN &&
+    pixels.len() >= PIXEL_COUNT &&
+    stats.len() >= STATS_LEN
+}
+
+@export("ichor_reset")
+pub fn ichor_reset(
+    mut fbuf: [f32],
+    mut ubuf: [u8],
+    mut pixels: [u32],
+    mut stats: [f32],
+    mode: u32,
+    preset: u32,
+    seed: u32,
+) -> u32 {
+    if !check_buffers(fbuf, ubuf, pixels, stats) {
+        return seed
+    }
+    let next_seed = if mode == MODE_SLIME {
+        slime_reset(mut fbuf, preset, seed)
+    } else if mode == MODE_CHEM {
+        chem_reset(mut fbuf, preset, seed)
+    } else if mode == MODE_ALCHEMY {
+        alchemy_reset(mut fbuf, mut ubuf, preset, seed)
+    } else {
+        fluid_reset(mut fbuf, mut ubuf, preset, seed)
+    }
+    for i in 0..STATS_LEN {
+        stats[i] = 0.0
+    }
+    stats[5] = 1.0
+    next_seed
+}
+
+@export("ichor_init")
+pub fn ichor_init(
+    mut fbuf: [f32],
+    mut ubuf: [u8],
+    mut pixels: [u32],
+    mut stats: [f32],
+    mode: u32,
+    preset: u32,
+    palette: u32,
+    seed: u32,
+) -> u32 {
+    let s = ichor_reset(mut fbuf, mut ubuf, mut pixels, mut stats, mode, preset, seed)
+    // Pre-warm a few frames so the landing screen is immediately alive!
+    if check_buffers(fbuf, ubuf, pixels, stats) {
+        if mode == MODE_FLUID {
+            for k in 0..18 {
+                s = fluid_step(mut fbuf, ubuf, mut pixels, mut stats, preset, palette, 0.55, k.to_f32() * 0.06, false, s)
+            }
+        } else if mode == MODE_SLIME {
+            for _ in 0..24 {
+                s = slime_step(mut fbuf, mut pixels, mut stats, preset, palette, 0.5, s)
+            }
+        } else if mode == MODE_CHEM {
+            for _ in 0..48 {
+                chem_step(mut fbuf, mut pixels, mut stats, preset, palette, 0.5)
+            }
+        } else if mode == MODE_ALCHEMY {
+            for k in 0..20 {
+                s = alchemy_step(mut fbuf, mut ubuf, mut pixels, mut stats, preset, palette, 0.5, k.to_u32(), s)
+            }
+        }
+    }
+    s
+}
+
+@export("ichor_brush")
+pub fn ichor_brush(
+    mut fbuf: [f32],
+    mut ubuf: [u8],
+    mode: u32,
+    x: f32,
+    y: f32,
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    tool: u32,
+    palette: u32,
+    time_s: f32,
+    seed: u32,
+) -> u32 {
+    if fbuf.len() < FBUF_LEN || ubuf.len() < UBUF_LEN {
+        return seed
+    }
+    if mode == MODE_SLIME {
+        slime_brush(mut fbuf, x, y, radius, tool)
+        seed
+    } else if mode == MODE_CHEM {
+        chem_brush(mut fbuf, x, y, radius, tool)
+        seed
+    } else if mode == MODE_ALCHEMY {
+        alchemy_brush(mut ubuf, x, y, radius, tool, seed)
+    } else {
+        fluid_brush(mut fbuf, mut ubuf, x, y, dx, dy, radius, tool, palette, time_s)
+        seed
+    }
+}
+
+@export("ichor_step")
+pub fn ichor_step(
+    mut fbuf: [f32],
+    mut ubuf: [u8],
+    mut pixels: [u32],
+    mut stats: [f32],
+    mode: u32,
+    preset: u32,
+    palette: u32,
+    param: f32,
+    time_s: f32,
+    frame: u32,
+    flags: u32,
+    seed: u32,
+) -> u32 {
+    if !check_buffers(fbuf, ubuf, pixels, stats) {
+        return seed
+    }
+    let show_vectors = (flags & 1) != 0
+    if mode == MODE_SLIME {
+        slime_step(mut fbuf, mut pixels, mut stats, preset, palette, param, seed)
+    } else if mode == MODE_CHEM {
+        chem_step(mut fbuf, mut pixels, mut stats, preset, palette, param)
+        seed
+    } else if mode == MODE_ALCHEMY {
+        alchemy_step(mut fbuf, mut ubuf, mut pixels, mut stats, preset, palette, param, frame, seed)
+    } else {
+        fluid_step(mut fbuf, ubuf, mut pixels, mut stats, preset, palette, param, time_s, show_vectors, seed)
+    }
+}
